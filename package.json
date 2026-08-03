@@ -1,0 +1,23 @@
+{
+  "name": "air-beam",
+  "version": "1.0.0",
+  "description": "Direct P2P Air-Gapped File Sharing - High-speed serverless file transfer with encrypted P2P stream",
+  "main": "index.html",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Viraj217/AirBeam.git"
+  },
+  "keywords": ["p2p", "file-sharing", "webrtc", "air-gapped", "encrypted"],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/Viraj217/AirBeam/issues"
+  },
+  "homepage": "https://github.com/Viraj217/AirBeam#readme",
+  "dependencies": {
+    "@vercel/analytics": "^2.0.1"
+  }
+}
