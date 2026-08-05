@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Peer from 'peerjs';
 import { Analytics } from '@vercel/analytics/react';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import { Header } from '@/components/Header';
 import { Dropzone } from '@/components/Dropzone';
 import { FileList } from '@/components/FileList';
@@ -501,6 +502,7 @@ export default function App() {
         </div>
       )}
       <Analytics />
+      <SpeedInsights />
     </div>
   );
 }
