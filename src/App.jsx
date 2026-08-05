@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Peer from 'peerjs';
+import { Analytics } from '@vercel/analytics/react';
 import { Header } from '@/components/Header';
 import { Dropzone } from '@/components/Dropzone';
 import { FileList } from '@/components/FileList';
@@ -499,6 +500,7 @@ export default function App() {
           {toastMessage.text}
         </div>
       )}
+      <Analytics />
     </div>
   );
 }
