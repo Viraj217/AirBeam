@@ -43,7 +43,7 @@
           Send File
         </button>
         <button id="p2p-role-recv" class="role-tab-btn" onclick="setP2PRole('recv')">
-          <svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-1.34-3-3-3z"/></svg>
+          <svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
           Receive File
         </button>
       </div>
@@ -56,7 +56,7 @@
         <div class="card-header">
           <h2 class="card-title">
             <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-            Select File to Transfer
+            Select Files to Transfer
           </h2>
         </div>
 
@@ -64,19 +64,23 @@
           <div class="dropzone-icon">
             <svg viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
           </div>
-          <p class="dropzone-text">Click or Drag & Drop File</p>
-          <p class="dropzone-subtext">Any file size • Direct LAN / WiFi speed • Encrypted</p>
-          <input type="file" id="p2p-file-input" style="display:none" onchange="p2pHandleFile(event)">
+          <p class="dropzone-text">Click, Drag & Drop, or Paste (Ctrl+V)</p>
+          <p class="dropzone-subtext">Multiple files • Images & text from clipboard • Any file size</p>
+          <input type="file" id="p2p-file-input" multiple style="display:none" onchange="p2pHandleFiles(event)">
         </div>
 
-        <div id="p2p-file-pill" class="file-pill" style="display: none;">
-          <div class="file-pill-icon">
-            <svg viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
-          </div>
-          <div class="file-pill-info">
-            <span id="p2p-filename" class="file-pill-name"></span>
-            <span id="p2p-filesize" class="file-pill-meta"></span>
-          </div>
+        <button class="btn btn-clipboard" onclick="p2pPasteFromClipboard()" style="display: flex;">
+          <svg viewBox="0 0 24 24"><path d="M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"/></svg>
+          Paste from Clipboard
+        </button>
+
+        <!-- Multi-file list -->
+        <div id="p2p-file-list" class="file-list" style="display: none;"></div>
+
+        <!-- File summary -->
+        <div id="p2p-file-summary" class="file-summary" style="display: none;">
+          <span><span class="file-count" id="p2p-file-count">0</span> item(s) queued</span>
+          <span class="file-total-size" id="p2p-file-total-size">0 B</span>
         </div>
 
         <button id="btn-p2p-create" class="btn btn-primary" onclick="p2pCreateOffer()" disabled>
@@ -118,8 +122,11 @@
         <!-- Transfer Progress Bar & Metrics -->
         <div id="p2p-send-progress" style="display: none; flex-direction: column; gap: 12px;">
           <div style="display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600;">
-            <span>Streaming File: <strong id="p2p-send-transferred" style="color: var(--primary);">0 B</strong></span>
+            <span>Streaming: <strong id="p2p-send-current-file" style="color: var(--primary);">—</strong></span>
             <span id="p2p-send-percent" style="color: var(--success);">0%</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--muted);">
+            <span>Transferred: <strong id="p2p-send-transferred" style="color: var(--foreground);">0 B</strong></span>
           </div>
           <div class="progress-bar-container">
             <div id="p2p-send-progress-fill" class="progress-bar-fill"></div>
@@ -207,9 +214,9 @@
             </div>
           </div>
 
-          <button id="btn-p2p-download" class="btn btn-primary" style="display: none; background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%); color: #030712;" onclick="p2pDownloadFile()">
+          <button id="btn-p2p-download" class="btn btn-primary" style="display: none; background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%); color: #030712;" onclick="p2pDownloadAll()">
             <svg viewBox="0 0 24 24" style="width: 18px; height: 18px; fill: currentColor;"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-            Save Received File
+            <span id="btn-p2p-download-text">Save Received File</span>
           </button>
         </div>
       </div>

@@ -1,22 +1,26 @@
 /* ===========================================================================
    P2P DIRECT — 1-Scan WebRTC PeerJS & Single-Direction Signaling Engine
    (Optimized for College & Enterprise WiFi with TURN Fallback & AP Isolation Bypass)
+   Multi-File Batch Transfer Protocol
    =========================================================================== */
 const p2p = {
   peer: null,            // PeerJS instance
   conn: null,            // DataConnection
-  file: null,            // File object
-  fileBuffer: null,      // ArrayBuffer
+  files: [],             // Array of { file, buffer } entries
   role: 'send',          // 'send' or 'recv'
   roomId: null,          // 4-digit code e.g. "8492"
   scanStream: null,
   scanning: false,
   scanAnimId: null,
 
-  // Receiver collection
-  recvChunks: [],
-  recvMeta: null,
-  recvBytes: 0,
+  // Receiver batch collection
+  recvBatch: {
+    count: 0,
+    totalSize: 0,
+    items: [],           // Array of { meta, chunks[], bytes }
+    currentIndex: -1,
+    totalReceived: 0,
+  },
 
   // Speed measurement
   speedStart: 0,
@@ -46,9 +50,9 @@ document.addEventListener('DOMContentLoaded', checkUrlHashJoin);
 function checkUrlHashJoin() {
   const hash = window.location.hash;
   if (hash.includes('join=')) {
-    const code = hash.split('join=')[1]?.trim();
+    const rawCode = hash.split('join=')[1]?.trim();
+    const code = extractRoomCode(rawCode || hash);
     if (code) {
-      switchMode('p2p');
       setP2PRole('recv');
       const input = document.getElementById('p2p-code-input');
       if (input) input.value = code;
@@ -65,24 +69,17 @@ function setP2PRole(role) {
   document.getElementById('p2p-recv-view').style.display = role === 'recv' ? '' : 'none';
 }
 
-function p2pHandleFile(e) {
+/* ========== Multi-File Input Handler (from <input multiple>) ========== */
+function p2pHandleFiles(e) {
   if (!e.target.files.length) return;
-  p2p.file = e.target.files[0];
-  const reader = new FileReader();
-  reader.onload = ev => {
-    p2p.fileBuffer = ev.target.result;
-    document.getElementById('p2p-dropzone').style.display = 'none';
-    document.getElementById('p2p-file-pill').style.display = 'flex';
-    document.getElementById('p2p-filename').innerText = p2p.file.name;
-    document.getElementById('p2p-filesize').innerText = formatBytes(p2p.file.size);
-    document.getElementById('btn-p2p-create').disabled = false;
-  };
-  reader.readAsArrayBuffer(p2p.file);
+  p2pAddFiles(Array.from(e.target.files));
+  // Reset input value so re-selecting the same file works
+  e.target.value = '';
 }
 
 /* ---------- SENDER (PC): Create Room & Display QR + Code ---------- */
 function p2pCreateOffer() {
-  if (!p2p.file) return;
+  if (!p2p.files.length) return;
 
   const btn = document.getElementById('btn-p2p-create');
   btn.disabled = true;
@@ -121,13 +118,17 @@ function p2pInitPeerJSSender(roomCode) {
     const joinUrl = `${window.location.origin}${window.location.pathname}#join=${roomCode}`;
     console.log('[P2P] Sender Room created:', id, 'Join URL:', joinUrl);
 
-    // Render single-scan QR code encoding the URL
-    const canvas = generateQRCanvas(joinUrl, 'L');
+    // Render single-scan QR code encoding the URL with M error correction
+    const canvas = generateQRCanvas(joinUrl, 'M');
     const target = document.getElementById('p2p-offer-canvas');
-    target.width = canvas.width;
-    target.height = canvas.height;
-    target.getContext('2d').drawImage(canvas, 0, 0);
-    target.style.display = 'block';
+    if (target) {
+      target.width = canvas.width;
+      target.height = canvas.height;
+      const ctx = target.getContext('2d');
+      ctx.clearRect(0, 0, target.width, target.height);
+      ctx.drawImage(canvas, 0, 0);
+      target.style.display = 'block';
+    }
     document.getElementById('p2p-offer-placeholder').style.display = 'none';
 
     // Display big 4-digit code
@@ -148,9 +149,9 @@ function p2pInitPeerJSSender(roomCode) {
       document.getElementById('p2p-send-progress').style.display = 'flex';
       document.getElementById('p2p-send-status').innerText = 'Sending...';
       document.getElementById('p2p-send-status').style.color = 'var(--success)';
-      document.getElementById('p2p-send-step-text').innerText = '🚀 Connected! Streaming file over P2P DataChannel...';
-      showToast('P2P Direct connected! Sending file...', 'success');
-      p2pSendFilePeerJS();
+      document.getElementById('p2p-send-step-text').innerText = '🚀 Connected! Streaming files over P2P DataChannel...';
+      showToast('P2P Direct connected! Sending files...', 'success');
+      p2pSendAllFiles();
     });
 
     p2p.conn.on('error', (err) => {
@@ -168,7 +169,7 @@ function p2pInitPeerJSSender(roomCode) {
 /* ---------- RECEIVER (PHONE): Connect via 4-Digit Code or QR ---------- */
 function p2pJoinRoom(code) {
   const inputVal = document.getElementById('p2p-code-input')?.value;
-  const roomCode = (code || inputVal || '').trim();
+  const roomCode = extractRoomCode(code || inputVal || '');
 
   if (!roomCode) {
     showToast('Please enter a 4-digit pair code', 'warning');
@@ -202,7 +203,7 @@ function p2pJoinRoom(code) {
       document.getElementById('p2p-recv-progress').style.display = 'flex';
       document.getElementById('p2p-recv-status').innerText = 'Connected!';
       document.getElementById('p2p-recv-status').style.color = 'var(--success)';
-      showToast('Connected to PC! Receiving file...', 'success');
+      showToast('Connected to PC! Receiving files...', 'success');
       if (btn) btn.innerText = 'Connected ✓';
     });
 
@@ -239,24 +240,16 @@ async function p2pStartOfferScan() {
     video.srcObject = p2p.scanStream;
     await video.play();
 
-    const scanCanvas = document.getElementById('p2p-recv-scan-canvas');
-    const vw = video.videoWidth || 640;
-    const scale = Math.min(1, 960 / vw);
-    scanCanvas.width = Math.round(vw * scale);
-    scanCanvas.height = Math.round((video.videoHeight || 480) * scale);
-
     p2p.scanning = true;
-    p2pScanLoop(async (decodedText) => {
+    p2pScanLoop((decodedText) => {
       p2pStopScan();
       console.log('[P2P] Phone scanned URL/Code:', decodedText);
 
-      let code = decodedText;
-      if (decodedText.includes('join=')) {
-        code = decodedText.split('join=')[1]?.trim();
-      }
+      const code = extractRoomCode(decodedText);
 
       if (code) {
-        document.getElementById('p2p-code-input').value = code;
+        const input = document.getElementById('p2p-code-input');
+        if (input) input.value = code;
         showToast(`Scanned Code #${code}! Connecting...`, 'success');
         p2pJoinRoom(code);
       } else {
@@ -277,36 +270,52 @@ function p2pScanLoop(onDecode) {
 
   function loop() {
     if (!p2p.scanning) return;
-    if (video.readyState === video.HAVE_ENOUGH_DATA) {
-      if (nativeBarcodeDetector) {
-        nativeBarcodeDetector.detect(video).then(barcodes => {
-          if (barcodes.length > 0 && barcodes[0].rawValue && barcodes[0].rawValue !== lastPayload) {
-            lastPayload = barcodes[0].rawValue;
-            onDecode(lastPayload);
-            return;
+
+    if (video && video.readyState === video.HAVE_ENOUGH_DATA) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+
+      if (vw > 0 && vh > 0) {
+        // Dynamic pixel-perfect canvas sizing matching camera feed resolution
+        if (scanCanvas.width !== vw || scanCanvas.height !== vh) {
+          scanCanvas.width = vw;
+          scanCanvas.height = vh;
+        }
+        if (overlay.width !== vw || overlay.height !== vh) {
+          overlay.width = vw;
+          overlay.height = vh;
+        }
+
+        const oCtx = overlay.getContext('2d');
+        if (oCtx) {
+          oCtx.clearRect(0, 0, overlay.width, overlay.height);
+          drawScannerGuide(oCtx, overlay.width, overlay.height);
+        }
+
+        // Native BarcodeDetector check
+        if (nativeBarcodeDetector) {
+          nativeBarcodeDetector.detect(video).then(barcodes => {
+            if (p2p.scanning && barcodes.length > 0 && barcodes[0].rawValue && barcodes[0].rawValue !== lastPayload) {
+              lastPayload = barcodes[0].rawValue;
+              onDecode(lastPayload);
+            }
+          }).catch(() => {});
+        }
+
+        // Software jsQR scan on 1:1 unscaled camera frame
+        const sCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+        sCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
+        const imageData = sCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
+        const code = typeof jsQR !== 'undefined' ? jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' }) : null;
+
+        if (code && code.data && code.data !== lastPayload) {
+          lastPayload = code.data;
+          if (oCtx) {
+            drawQRHighlightScaled(oCtx, code.location, 1, 1);
           }
-        }).catch(() => {});
-      }
-
-      const sCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
-      sCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
-      const imageData = sCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
-      const code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'dontInvert' });
-
-      if (overlay.width !== video.videoWidth) overlay.width = video.videoWidth || 640;
-      if (overlay.height !== video.videoHeight) overlay.height = video.videoHeight || 480;
-      const oCtx = overlay.getContext('2d');
-      oCtx.clearRect(0, 0, overlay.width, overlay.height);
-
-      if (code && code.data && code.data !== lastPayload) {
-        lastPayload = code.data;
-        const sx = overlay.width / scanCanvas.width;
-        const sy = overlay.height / scanCanvas.height;
-        drawQRHighlightScaled(oCtx, code.location, sx, sy);
-        onDecode(code.data);
-        return;
-      } else {
-        drawScannerGuide(oCtx, overlay.width, overlay.height);
+          onDecode(code.data);
+          return;
+        }
       }
     }
     p2p.scanAnimId = requestAnimationFrame(loop);
@@ -317,142 +326,302 @@ function p2pScanLoop(onDecode) {
 function p2pStopScan() {
   p2p.scanning = false;
   if (p2p.scanAnimId) { cancelAnimationFrame(p2p.scanAnimId); p2p.scanAnimId = null; }
-  if (p2p.scanStream) { p2p.scanStream.getTracks().forEach(t => t.stop()); p2p.scanStream = null; }
+  if (p2p.scanStream) {
+    p2p.scanStream.getTracks().forEach(t => t.stop());
+    p2p.scanStream = null;
+  }
   const v = document.getElementById('p2p-recv-video');
   if (v) v.srcObject = null;
+  const overlay = document.getElementById('p2p-recv-overlay');
+  if (overlay) {
+    const oCtx = overlay.getContext('2d');
+    if (oCtx) oCtx.clearRect(0, 0, overlay.width, overlay.height);
+  }
   const btn = document.getElementById('btn-p2p-scan-offer');
   if (btn) btn.innerText = '📷 Scan PC Screen with Phone Camera';
 }
 
-/* ---------- SENDER: STREAM FILE DATA ---------- */
-function p2pSendFilePeerJS() {
-  if (!p2p.conn || !p2p.fileBuffer) return;
+/* ==========================================================================
+   SENDER: BATCH FILE STREAMING
+   Protocol: BATCH_START → (META → CHUNK* → END)* → BATCH_DONE
+   ========================================================================== */
+function p2pSendAllFiles() {
+  if (!p2p.conn || !p2p.files.length) return;
 
-  const meta = {
-    name: p2p.file.name,
-    size: p2p.file.size,
-    type: p2p.file.type || 'application/octet-stream'
-  };
-  p2p.conn.send({ type: 'META', meta });
+  const fileEntries = p2p.files;
+  const totalFiles = fileEntries.length;
+  const grandTotal = fileEntries.reduce((sum, e) => sum + e.file.size, 0);
 
-  const buf = p2p.fileBuffer;
-  const total = buf.byteLength;
-  let offset = 0;
+  // Send batch header
+  p2p.conn.send({ type: 'BATCH_START', count: totalFiles, totalSize: grandTotal });
+
   p2p.speedStart = performance.now();
   p2p.speedBytes = 0;
+  let globalOffset = 0;
 
-  function sendChunk() {
-    while (offset < total) {
-      const end = Math.min(offset + P2P_CHUNK_SIZE, total);
-      const slice = buf.slice(offset, end);
-      p2p.conn.send({ type: 'CHUNK', data: slice });
-      offset = end;
-      p2p.speedBytes = offset;
+  function sendFileAtIndex(fileIdx) {
+    if (fileIdx >= totalFiles) {
+      // All files sent
+      p2p.conn.send({ type: 'BATCH_DONE' });
+      document.getElementById('p2p-send-status').innerText = 'Complete ✓';
+      document.getElementById('p2p-send-status').style.color = 'var(--success)';
+      document.getElementById('p2p-send-percent').innerText = '100%';
+      document.getElementById('p2p-send-progress-fill').style.width = '100%';
+      const elapsed = ((performance.now() - p2p.speedStart) / 1000).toFixed(1);
+      const label = totalFiles === 1 ? 'File' : `${totalFiles} files`;
+      showToast(`${label} sent in ${elapsed}s!`, 'success');
+      document.getElementById('p2p-send-step-text').innerText = `✅ All ${totalFiles} file(s) sent successfully!`;
+      return;
+    }
 
-      const pct = Math.floor((offset / total) * 100);
-      document.getElementById('p2p-send-transferred').innerText = `${formatBytes(offset)} / ${formatBytes(total)}`;
-      document.getElementById('p2p-send-percent').innerText = `${pct}%`;
-      document.getElementById('p2p-send-progress-fill').style.width = `${pct}%`;
+    const entry = fileEntries[fileIdx];
+    const file = entry.file;
+    const buf = entry.buffer;
+
+    // Update current file label
+    const currentFileEl = document.getElementById('p2p-send-current-file');
+    if (currentFileEl) {
+      currentFileEl.innerText = totalFiles > 1
+        ? `(${fileIdx + 1}/${totalFiles}) ${file.name}`
+        : file.name;
+    }
+
+    // Send per-file META
+    p2p.conn.send({
+      type: 'META',
+      meta: {
+        name: file.name,
+        size: file.size,
+        type: file.type || 'application/octet-stream',
+        index: fileIdx
+      }
+    });
+
+    const total = buf.byteLength;
+    let offset = 0;
+
+    function sendChunk() {
+      // Send chunks in batches to avoid blocking the UI thread
+      const batchEnd = Math.min(offset + P2P_CHUNK_SIZE * 64, total);
+
+      while (offset < batchEnd) {
+        const end = Math.min(offset + P2P_CHUNK_SIZE, total);
+        const slice = buf.slice(offset, end);
+        p2p.conn.send({ type: 'CHUNK', data: slice });
+        offset = end;
+        p2p.speedBytes = globalOffset + offset;
+      }
+
+      // Update progress UI
+      const overallPct = grandTotal > 0 ? Math.floor(((globalOffset + offset) / grandTotal) * 100) : 0;
+      document.getElementById('p2p-send-transferred').innerText = `${formatBytes(globalOffset + offset)} / ${formatBytes(grandTotal)}`;
+      document.getElementById('p2p-send-percent').innerText = `${overallPct}%`;
+      document.getElementById('p2p-send-progress-fill').style.width = `${overallPct}%`;
 
       const elapsed = (performance.now() - p2p.speedStart) / 1000;
-      if (elapsed > 0.5) {
+      if (elapsed > 0.3) {
         const speed = p2p.speedBytes / elapsed;
         document.getElementById('p2p-send-speed').innerText = formatBytes(Math.round(speed)) + '/s';
-        const remaining = total - offset;
+        const remaining = grandTotal - (globalOffset + offset);
         const eta = speed > 0 ? Math.ceil(remaining / speed) : 0;
         document.getElementById('p2p-send-eta').innerText = eta > 0 ? `${eta}s` : '< 1s';
       }
-    }
 
-    p2p.conn.send({ type: 'END' });
-    document.getElementById('p2p-send-status').innerText = 'Complete ✓';
-    document.getElementById('p2p-send-status').style.color = 'var(--success)';
-    const elapsed = ((performance.now() - p2p.speedStart) / 1000).toFixed(1);
-    showToast(`File sent in ${elapsed}s!`, 'success');
-  }
+      if (offset < total) {
+        // Yield to UI, then continue sending chunks
+        setTimeout(sendChunk, 0);
+      } else {
+        // File complete
+        p2p.conn.send({ type: 'END', index: fileIdx });
+        globalOffset += total;
 
-  setTimeout(sendChunk, 100);
-}
-
-/* ---------- RECEIVER: COLLECT FILE DATA ---------- */
-function p2pRecvDataChannelMessage(msg) {
-  if (typeof msg === 'object' && msg.type) {
-    if (msg.type === 'META') {
-      p2p.recvMeta = msg.meta;
-      p2p.recvChunks = [];
-      p2p.recvBytes = 0;
-      p2p.speedStart = performance.now();
-      document.getElementById('p2p-recv-file-label').innerText = p2p.recvMeta.name;
-      return;
-    }
-
-    if (msg.type === 'CHUNK' && msg.data) {
-      p2p.recvChunks.push(new Uint8Array(msg.data));
-      p2p.recvBytes += msg.data.byteLength;
-
-      if (p2p.recvMeta) {
-        const total = p2p.recvMeta.size;
-        const pct = Math.floor((p2p.recvBytes / total) * 100);
-        document.getElementById('p2p-recv-received').innerText = `${formatBytes(p2p.recvBytes)} / ${formatBytes(total)}`;
-        document.getElementById('p2p-recv-percent').innerText = `${pct}%`;
-        const fill = document.getElementById('p2p-recv-progress-fill');
-        if (fill) fill.style.width = `${pct}%`;
-
-        const elapsed = (performance.now() - p2p.speedStart) / 1000;
-        if (elapsed > 0.5) {
-          const speed = p2p.recvBytes / elapsed;
-          document.getElementById('p2p-recv-speed').innerText = formatBytes(Math.round(speed)) + '/s';
-        }
+        // Move to next file after a brief yield
+        setTimeout(() => sendFileAtIndex(fileIdx + 1), 10);
       }
-      return;
     }
 
-    if (msg.type === 'END') {
-      document.getElementById('p2p-recv-status').innerText = 'Complete ✓';
-      document.getElementById('p2p-recv-status').style.color = 'var(--success)';
-      document.getElementById('btn-p2p-download').style.display = 'inline-flex';
-      const elapsed = ((performance.now() - p2p.speedStart) / 1000).toFixed(1);
-      showToast(`File received in ${elapsed}s!`, 'success');
-      p2pDownloadFile();
-      return;
+    // Start sending chunks with a small delay
+    setTimeout(sendChunk, 50);
+  }
+
+  // Begin with first file
+  sendFileAtIndex(0);
+}
+
+/* ==========================================================================
+   RECEIVER: BATCH FILE COLLECTION
+   ========================================================================== */
+function p2pRecvDataChannelMessage(msg) {
+  if (typeof msg !== 'object' || !msg.type) return;
+
+  if (msg.type === 'BATCH_START') {
+    p2p.recvBatch = {
+      count: msg.count || 1,
+      totalSize: msg.totalSize || 0,
+      items: [],
+      currentIndex: -1,
+      totalReceived: 0,
+    };
+    p2p.speedStart = performance.now();
+    const label = msg.count > 1 ? `${msg.count} files` : '1 file';
+    document.getElementById('p2p-recv-file-label').innerText = `Batch: ${label} (${formatBytes(msg.totalSize)})`;
+    return;
+  }
+
+  if (msg.type === 'META') {
+    const item = {
+      meta: msg.meta,
+      chunks: [],
+      bytes: 0,
+    };
+    p2p.recvBatch.items.push(item);
+    p2p.recvBatch.currentIndex = p2p.recvBatch.items.length - 1;
+
+    const fileLabel = p2p.recvBatch.count > 1
+      ? `(${p2p.recvBatch.currentIndex + 1}/${p2p.recvBatch.count}) ${msg.meta.name}`
+      : msg.meta.name;
+    document.getElementById('p2p-recv-file-label').innerText = fileLabel;
+    return;
+  }
+
+  if (msg.type === 'CHUNK' && msg.data) {
+    const idx = p2p.recvBatch.currentIndex;
+    if (idx < 0 || idx >= p2p.recvBatch.items.length) return;
+
+    const item = p2p.recvBatch.items[idx];
+    const chunk = new Uint8Array(msg.data);
+    item.chunks.push(chunk);
+    item.bytes += chunk.byteLength;
+    p2p.recvBatch.totalReceived += chunk.byteLength;
+
+    // Update overall progress
+    const totalSize = p2p.recvBatch.totalSize || item.meta.size;
+    const overallReceived = p2p.recvBatch.totalReceived;
+    const pct = totalSize > 0 ? Math.floor((overallReceived / totalSize) * 100) : 0;
+
+    document.getElementById('p2p-recv-received').innerText = `${formatBytes(overallReceived)} / ${formatBytes(totalSize)}`;
+    document.getElementById('p2p-recv-percent').innerText = `${pct}%`;
+    const fill = document.getElementById('p2p-recv-progress-fill');
+    if (fill) fill.style.width = `${pct}%`;
+
+    const elapsed = (performance.now() - p2p.speedStart) / 1000;
+    if (elapsed > 0.3) {
+      const speed = overallReceived / elapsed;
+      document.getElementById('p2p-recv-speed').innerText = formatBytes(Math.round(speed)) + '/s';
     }
+    return;
+  }
+
+  if (msg.type === 'END') {
+    // Individual file complete within the batch
+    const idx = p2p.recvBatch.currentIndex;
+    if (idx >= 0 && idx < p2p.recvBatch.items.length) {
+      const item = p2p.recvBatch.items[idx];
+      console.log(`[P2P] Received file ${idx + 1}/${p2p.recvBatch.count}: ${item.meta.name} (${formatBytes(item.bytes)})`);
+    }
+    return;
+  }
+
+  if (msg.type === 'BATCH_DONE') {
+    document.getElementById('p2p-recv-status').innerText = 'Complete ✓';
+    document.getElementById('p2p-recv-status').style.color = 'var(--success)';
+    document.getElementById('p2p-recv-percent').innerText = '100%';
+    const fill = document.getElementById('p2p-recv-progress-fill');
+    if (fill) fill.style.width = '100%';
+
+    const elapsed = ((performance.now() - p2p.speedStart) / 1000).toFixed(1);
+    const count = p2p.recvBatch.items.length;
+    const label = count > 1 ? `${count} files` : 'File';
+    showToast(`${label} received in ${elapsed}s!`, 'success');
+
+    // Update download button text
+    const dlBtn = document.getElementById('btn-p2p-download');
+    if (dlBtn) dlBtn.style.display = 'inline-flex';
+    const dlText = document.getElementById('btn-p2p-download-text');
+    if (dlText) dlText.innerText = count > 1 ? `Save All ${count} Files` : 'Save Received File';
+
+    // Auto-download
+    p2pDownloadAll();
+    return;
+  }
+
+  /* === Backwards compatibility for legacy single-file senders (no BATCH_START) === */
+  // If we get a META without a prior BATCH_START, treat it as a single-file transfer
+  if (p2p.recvBatch.count === 0 && msg.type === 'META') {
+    p2p.recvBatch = {
+      count: 1,
+      totalSize: msg.meta.size,
+      items: [{ meta: msg.meta, chunks: [], bytes: 0 }],
+      currentIndex: 0,
+      totalReceived: 0,
+    };
+    p2p.speedStart = performance.now();
+    document.getElementById('p2p-recv-file-label').innerText = msg.meta.name;
   }
 }
 
-function p2pDownloadFile() {
-  if (!p2p.recvChunks.length || !p2p.recvMeta) return;
-  const buf = new Uint8Array(p2p.recvBytes);
-  let off = 0;
-  for (const chunk of p2p.recvChunks) { buf.set(chunk, off); off += chunk.byteLength; }
+/* ---------- RECEIVER: DOWNLOAD ALL FILES ---------- */
+function p2pDownloadAll() {
+  const items = p2p.recvBatch.items;
+  if (!items || items.length === 0) return;
 
-  const blob = new Blob([buf], { type: p2p.recvMeta.type });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = p2p.recvMeta.name;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
-  showToast(`Saved ${p2p.recvMeta.name} (${formatBytes(p2p.recvBytes)})`, 'success');
+  for (const item of items) {
+    if (!item.chunks.length || !item.meta) continue;
+
+    const totalBytes = item.chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const buf = new Uint8Array(totalBytes);
+    let off = 0;
+    for (const chunk of item.chunks) {
+      buf.set(chunk, off);
+      off += chunk.byteLength;
+    }
+
+    const blob = new Blob([buf], { type: item.meta.type || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = item.meta.name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
+  }
+
+  const totalSize = items.reduce((sum, item) => sum + item.bytes, 0);
+  const label = items.length > 1
+    ? `Saved ${items.length} files (${formatBytes(totalSize)})`
+    : `Saved ${items[0].meta.name} (${formatBytes(totalSize)})`;
+  showToast(label, 'success');
 }
 
+/* ---------- RESET ---------- */
 function p2pReset() {
   p2pStopScan();
   if (p2p.conn) { try { p2p.conn.close(); } catch(e){} p2p.conn = null; }
   if (p2p.peer) { try { p2p.peer.destroy(); } catch(e){} p2p.peer = null; }
-  p2p.file = null;
-  p2p.fileBuffer = null;
-  p2p.recvChunks = [];
-  p2p.recvMeta = null;
-  p2p.recvBytes = 0;
 
+  // Clear multi-file state
+  p2p.files = [];
+  p2p.recvBatch = {
+    count: 0,
+    totalSize: 0,
+    items: [],
+    currentIndex: -1,
+    totalReceived: 0,
+  };
+
+  // Sender UI reset
   document.getElementById('p2p-dropzone').style.display = '';
-  document.getElementById('p2p-file-pill').style.display = 'none';
+  const fileList = document.getElementById('p2p-file-list');
+  if (fileList) { fileList.innerHTML = ''; fileList.style.display = 'none'; }
+  const fileSummary = document.getElementById('p2p-file-summary');
+  if (fileSummary) fileSummary.style.display = 'none';
+
   document.getElementById('btn-p2p-create').disabled = true;
+  document.getElementById('btn-p2p-create').innerText = 'Generate Connection Room';
   document.getElementById('btn-p2p-create').style.display = '';
   document.getElementById('p2p-send-step-indicator').style.display = 'none';
   document.getElementById('p2p-room-code-box').style.display = 'none';
-  
+
   const canvas = document.getElementById('p2p-offer-canvas');
   if (canvas) canvas.style.display = 'none';
   const placeholder = document.getElementById('p2p-offer-placeholder');
@@ -460,10 +629,11 @@ function p2pReset() {
 
   document.getElementById('p2p-send-progress').style.display = 'none';
 
+  // Receiver UI reset
   const codeInput = document.getElementById('p2p-code-input');
   if (codeInput) codeInput.value = '';
   const joinBtn = document.getElementById('btn-p2p-join');
-  if (joinBtn) { joinBtn.disabled = false; joinBtn.innerText = 'Connect to PC'; }
+  if (joinBtn) { joinBtn.disabled = false; joinBtn.innerText = 'Connect to Sender PC'; }
 
   document.getElementById('p2p-recv-progress').style.display = 'none';
   document.getElementById('btn-p2p-download').style.display = 'none';
