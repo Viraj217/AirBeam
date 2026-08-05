@@ -123,21 +123,19 @@ export function CameraScanner({ onScanSuccess }) {
 
   return (
     <div className="flex flex-col gap-4 w-full max-w-sm mx-auto">
-      {isScanning && (
-        <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#050505] shadow-2xl animate-in fade-in zoom-in-95 duration-300">
-          <video
-            ref={videoRef}
-            className="h-full w-full object-cover"
-            playsInline
-            muted
-          />
-          <canvas
-            ref={overlayRef}
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          />
-          <canvas ref={scanCanvasRef} className="hidden" />
-        </div>
-      )}
+      <div className={`relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#050505] shadow-2xl animate-in fade-in zoom-in-95 duration-300 ${isScanning ? 'block' : 'hidden'}`}>
+        <video
+          ref={videoRef}
+          className="h-full w-full object-cover"
+          playsInline
+          muted
+        />
+        <canvas
+          ref={overlayRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+        <canvas ref={scanCanvasRef} className="hidden" />
+      </div>
 
       <Button
         onClick={isScanning ? stopCamera : startCamera}

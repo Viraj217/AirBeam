@@ -34,6 +34,7 @@ export default function App() {
   // Download state for receiver
   const [downloadItems, setDownloadItems] = useState([]);
   const [isDownloadReady, setIsDownloadReady] = useState(false);
+  const [receivedTexts, setReceivedTexts] = useState([]);
 
   const peerRef = useRef(null);
   const connRef = useRef(null);
@@ -266,9 +267,37 @@ export default function App() {
     });
   };
 
-  const triggerDownloads = (items) => {
+  const triggerDownloads = async (items) => {
     if (!items || items.length === 0) return;
+    
+    // Process text notes first
     for (const item of items) {
+      if (!item.chunks.length || !item.meta) continue;
+
+      if (item.meta.name.startsWith('note-') && item.meta.name.endsWith('.txt')) {
+        const totalBytesCount = item.chunks.reduce((sum, c) => sum + c.byteLength, 0);
+        const buf = new Uint8Array(totalBytesCount);
+        let off = 0;
+        for (const chunk of item.chunks) {
+          buf.set(chunk, off);
+          off += chunk.byteLength;
+        }
+        const blob = new Blob([buf], { type: item.meta.type || 'text/plain' });
+        
+        try {
+          const text = await blob.text();
+          setReceivedTexts(prev => [...prev, text]);
+          navigator.clipboard.writeText(text);
+          showToast('Text received and copied to clipboard!', 'success');
+        } catch (err) {
+          console.error('Failed to read text note', err);
+        }
+      }
+    }
+
+    // Process normal files
+    const fileItems = items.filter(item => !(item.meta.name.startsWith('note-') && item.meta.name.endsWith('.txt')));
+    for (const item of fileItems) {
       if (!item.chunks.length || !item.meta) continue;
 
       const totalBytesCount = item.chunks.reduce((sum, c) => sum + c.byteLength, 0);
@@ -315,6 +344,7 @@ export default function App() {
     setEta('—');
     setDownloadItems([]);
     setIsDownloadReady(false);
+    setReceivedTexts([]);
   };
 
   const joinUrl = roomCode ? `${window.location.origin}${window.location.pathname}#join=${roomCode}` : '';
@@ -416,7 +446,27 @@ export default function App() {
                       status={status}
                       eta={eta}
                     />
-                    {isDownloadReady && (
+
+                    {receivedTexts.length > 0 && (
+                      <div className="w-full flex flex-col gap-3 mt-4">
+                        <h4 className="text-sm font-semibold text-sky-400 uppercase tracking-widest">Received Notes</h4>
+                        {receivedTexts.map((text, idx) => (
+                          <div key={idx} className="bg-black/40 border border-white/10 rounded-xl p-4 text-sm font-mono text-white/90 whitespace-pre-wrap break-words relative group">
+                            {text}
+                            <Button 
+                              onClick={() => { navigator.clipboard.writeText(text); showToast('Copied!', 'success'); }}
+                              variant="ghost" 
+                              size="sm" 
+                              className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-white/10 hover:bg-white/20 h-8 px-2 text-xs rounded-md"
+                            >
+                              <Copy className="h-3 w-3 mr-1.5" /> Copy
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {isDownloadReady && downloadItems.filter(i => !(i.meta.name.startsWith('note-') && i.meta.name.endsWith('.txt'))).length > 0 && (
                       <Button onClick={() => triggerDownloads(downloadItems)} className="w-full h-12 bg-gradient-to-r from-sky-500 to-indigo-500 text-white font-bold border-0 shadow-lg shadow-sky-500/20">
                         <DownloadIcon className="mr-2 h-4 w-4" /> Save Received File(s)
                       </Button>
@@ -429,6 +479,7 @@ export default function App() {
               </div>
             </div>
           )}
+
 
         </div>
       </div>
