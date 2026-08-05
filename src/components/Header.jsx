@@ -14,9 +14,6 @@ export function Header({ role, setRole }) {
           <h1 className="text-5xl font-black tracking-tight text-white drop-shadow-lg">
             AirBeam
           </h1>
-          <Badge variant="default" className="bg-white/10 hover:bg-white/20 text-sky-400 border-none px-3 py-1.5 text-sm">
-            P2P Direct
-          </Badge>
         </div>
       </div>
 
